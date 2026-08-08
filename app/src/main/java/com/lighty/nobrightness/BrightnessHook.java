@@ -1,186 +1,124 @@
 package com.lighty.nobrightness;
 
-import android.util.Log;
 import android.view.Window;
 import android.view.WindowManager;
 
 import java.lang.reflect.Method;
 
-import io.github.libxposed.api.XposedModule;
-import io.github.libxposed.api.XposedModuleInterface;
+import de.robv.android.xposed.IXposedHookLoadPackage;
+import de.robv.android.xposed.XC_MethodHook;
+import de.robv.android.xposed.XposedBridge;
+import de.robv.android.xposed.XposedHelpers;
+import de.robv.android.xposed.callbacks.XC_LoadPackage;
 
-public final class Main extends XposedModule {
+public class BrightnessHook implements IXposedHookLoadPackage {
+
 
     private static final String TAG = "NoBrightness";
 
-    private static final float DEFAULT_BRIGHTNESS = -1.0f;
 
-    private static final String HOOK_SET_ATTRIBUTES =
-            "window_set_attributes";
-
-    private static final String HOOK_UPDATE_VIEW_LAYOUT =
-            "window_manager_update_view_layout";
+    private static final float SYSTEM_DEFAULT =
+            WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE;
 
 
-    private boolean setAttributesInstalled;
-    private boolean updateViewLayoutInstalled;
+    private static boolean installed = false;
+
 
 
     @Override
-    public void onPackageLoaded(
-            XposedModuleInterface.PackageLoadedParam param) {
+    public void handleLoadPackage(
+            XC_LoadPackage.LoadPackageParam lpparam)
+            throws Throwable {
 
-        String packageName = param.getPackageName();
+
+        String packageName =
+                lpparam.packageName;
 
 
-        // 不处理 Android Framework 自身
+        // 不处理系统进程
         if ("android".equals(packageName)) {
             return;
         }
 
-        // 避免影响 LSPosed 相关组件
+
+        // 防止影响 LSPosed 自身
         if (packageName.startsWith("org.lsposed")) {
             return;
         }
 
 
-        installHooks();
-
-    }
-
-
-    private synchronized void installHooks() {
-
-        if (!setAttributesInstalled) {
-            hookWindowSetAttributes();
-        }
-
-        if (!updateViewLayoutInstalled) {
-            hookWindowManagerGlobal();
-        }
+        installHooks(lpparam.classLoader);
 
     }
 
 
 
-    /**
-     * 第一道防线：
-     * Window.setAttributes()
-     */
-    private void hookWindowSetAttributes() {
-
-        try {
-
-            Method method =
-                    Window.class.getDeclaredMethod(
-                            "setAttributes",
-                            WindowManager.LayoutParams.class
-                    );
+    private synchronized void installHooks(
+            ClassLoader classLoader) {
 
 
-            hook(method)
-                    .setId(HOOK_SET_ATTRIBUTES)
-                    .intercept(chain -> {
-
-                        Object result = chain.proceed();
-
-                        resetBrightness(
-                                chain.getArg(0)
-                        );
-
-                        return result;
-                    });
-
-
-            setAttributesInstalled = true;
-
-            log("Window.setAttributes hooked");
-
-
-        } catch (Throwable e) {
-
-            logError(
-                    "Failed hooking Window.setAttributes",
-                    e
-            );
-        }
-    }
-
-
-
-    /**
-     * 第二道防线：
-     * WindowManagerGlobal.updateViewLayout()
-     *
-     * 用于处理部分应用绕过 Window.setAttributes
-     * 直接更新窗口参数的情况。
-     */
-    private void hookWindowManagerGlobal() {
-
-        try {
-
-            Class<?> clazz =
-                    Class.forName(
-                            "android.view.WindowManagerGlobal"
-                    );
-
-
-            Method[] methods =
-                    clazz.getDeclaredMethods();
-
-
-            for (Method method : methods) {
-
-                if ("updateViewLayout"
-                        .equals(method.getName())) {
-
-
-                    hook(method)
-                            .setId(HOOK_UPDATE_VIEW_LAYOUT)
-                            .intercept(chain -> {
-
-                                resetBrightnessFromArgs(
-                                        chain.getArgs()
-                                );
-
-                                return chain.proceed();
-
-                            });
-
-                    updateViewLayoutInstalled = true;
-
-                    log("WindowManagerGlobal.updateViewLayout hooked");
-
-                    break;
-                }
-            }
-
-
-        } catch (Throwable e) {
-
-            logError(
-                    "Failed hooking WindowManagerGlobal",
-                    e
-            );
-
-        }
-
-    }
-
-
-
-
-    private void resetBrightnessFromArgs(
-            Object[] args) {
-
-        if (args == null) {
+        if (installed) {
             return;
         }
 
 
-        for (Object arg : args) {
+        installed = true;
 
-            resetBrightness(arg);
+
+        hookWindowAttributes();
+
+
+        hookWindowManagerGlobal(
+                classLoader
+        );
+
+    }
+
+
+
+
+    /**
+     * 第一层：
+     * Window.setAttributes()
+     */
+    private void hookWindowAttributes() {
+
+
+        try {
+
+
+            XposedHelpers.findAndHookMethod(
+                    Window.class,
+                    "setAttributes",
+                    WindowManager.LayoutParams.class,
+                    new XC_MethodHook() {
+
+
+                        @Override
+                        protected void afterHookedMethod(
+                                MethodHookParam param)
+                                throws Throwable {
+
+
+                            resetBrightness(
+                                    param.args[0]
+                            );
+
+                        }
+                    }
+            );
+
+
+            log("Window.setAttributes hooked");
+
+
+        } catch (Throwable t) {
+
+
+            XposedBridge.log(
+                    TAG + ": setAttributes failed "
+                            + t
+            );
 
         }
 
@@ -189,7 +127,72 @@ public final class Main extends XposedModule {
 
 
 
-    private void resetBrightness(Object obj) {
+    /**
+     * 第二层：
+     * WindowManagerGlobal.updateViewLayout()
+     */
+    private void hookWindowManagerGlobal(
+            ClassLoader classLoader) {
+
+
+        try {
+
+
+            Class<?> clazz =
+                    XposedHelpers.findClass(
+                            "android.view.WindowManagerGlobal",
+                            classLoader
+                    );
+
+
+            XposedBridge.hookAllMethods(
+                    clazz,
+                    "updateViewLayout",
+                    new XC_MethodHook() {
+
+
+                        @Override
+                        protected void beforeHookedMethod(
+                                MethodHookParam param)
+                                throws Throwable {
+
+
+                            for (Object arg :
+                                    param.args) {
+
+
+                                resetBrightness(arg);
+
+                            }
+
+                        }
+
+                    }
+            );
+
+
+            log("WindowManagerGlobal.updateViewLayout hooked");
+
+
+        } catch (Throwable t) {
+
+
+            XposedBridge.log(
+                    TAG
+                            + ": updateViewLayout failed "
+                            + t
+            );
+
+        }
+
+    }
+
+
+
+
+
+    private void resetBrightness(
+            Object obj) {
 
 
         if (!(obj instanceof WindowManager.LayoutParams)) {
@@ -201,11 +204,13 @@ public final class Main extends XposedModule {
                 (WindowManager.LayoutParams) obj;
 
 
-        // 只处理主动提亮
+
         if (lp.screenBrightness > 0.0f) {
 
+
             lp.screenBrightness =
-                    DEFAULT_BRIGHTNESS;
+                    SYSTEM_DEFAULT;
+
 
         }
 
@@ -216,18 +221,11 @@ public final class Main extends XposedModule {
 
     private void log(String msg) {
 
-        Log.i(TAG, msg);
+        XposedBridge.log(
+                TAG + ": " + msg
+        );
 
     }
 
-
-
-    private void logError(
-            String msg,
-            Throwable t) {
-
-        Log.e(TAG, msg, t);
-
-    }
 
 }
