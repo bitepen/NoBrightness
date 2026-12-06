@@ -1,9 +1,9 @@
 package com.lighty.nobrightness;
 
-import android.view.Window;
+import android.os.Parcel;
 import android.view.WindowManager;
 
-import java.lang.reflect.Method;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 import de.robv.android.xposed.IXposedHookLoadPackage;
 import de.robv.android.xposed.XC_MethodHook;
@@ -13,219 +13,49 @@ import de.robv.android.xposed.callbacks.XC_LoadPackage;
 
 public class BrightnessHook implements IXposedHookLoadPackage {
 
-
     private static final String TAG = "NoBrightness";
-
-
-    private static final float SYSTEM_DEFAULT =
-            WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE;
-
-
-    private static boolean installed = false;
-
-
+    private static final String KEY_ORIGINAL_BRIGHTNESS = "orig_brightness";
+    private static final AtomicBoolean HOOKED = new AtomicBoolean(false);
 
     @Override
-    public void handleLoadPackage(
-            XC_LoadPackage.LoadPackageParam lpparam)
-            throws Throwable {
-
-
-        String packageName =
-                lpparam.packageName;
-
-
-        // 不处理系统进程
-        if ("android".equals(packageName)) {
+    public void handleLoadPackage(XC_LoadPackage.LoadPackageParam lpparam) {
+        // 兜底跳过系统框架，防止误勾选造成异常
+        if ("android".equals(lpparam.packageName)) {
             return;
         }
 
-
-        // 防止影响 LSPosed 自身
-        if (packageName.startsWith("org.lsposed")) {
+        // LayoutParams 位于 BootClassLoader，每个进程只需 Hook 一次
+        if (!HOOKED.compareAndSet(false, true)) {
             return;
         }
-
-
-        installHooks(lpparam.classLoader);
-
-    }
-
-
-
-    private synchronized void installHooks(
-            ClassLoader classLoader) {
-
-
-        if (installed) {
-            return;
-        }
-
-
-        installed = true;
-
-
-        hookWindowAttributes();
-
-
-        hookWindowManagerGlobal(
-                classLoader
-        );
-
-    }
-
-
-
-
-    /**
-     * 第一层：
-     * Window.setAttributes()
-     */
-    private void hookWindowAttributes() {
-
 
         try {
-
-
             XposedHelpers.findAndHookMethod(
-                    Window.class,
-                    "setAttributes",
                     WindowManager.LayoutParams.class,
+                    "writeToParcel",
+                    Parcel.class,
+                    int.class,
                     new XC_MethodHook() {
-
-
                         @Override
-                        protected void afterHookedMethod(
-                                MethodHookParam param)
-                                throws Throwable {
-
-
-                            resetBrightness(
-                                    param.args[0]
-                            );
-
-                        }
-                    }
-            );
-
-
-            log("Window.setAttributes hooked");
-
-
-        } catch (Throwable t) {
-
-
-            XposedBridge.log(
-                    TAG + ": setAttributes failed "
-                            + t
-            );
-
-        }
-
-    }
-
-
-
-
-    /**
-     * 第二层：
-     * WindowManagerGlobal.updateViewLayout()
-     */
-    private void hookWindowManagerGlobal(
-            ClassLoader classLoader) {
-
-
-        try {
-
-
-            Class<?> clazz =
-                    XposedHelpers.findClass(
-                            "android.view.WindowManagerGlobal",
-                            classLoader
-                    );
-
-
-            XposedBridge.hookAllMethods(
-                    clazz,
-                    "updateViewLayout",
-                    new XC_MethodHook() {
-
-
-                        @Override
-                        protected void beforeHookedMethod(
-                                MethodHookParam param)
-                                throws Throwable {
-
-
-                            for (Object arg :
-                                    param.args) {
-
-
-                                resetBrightness(arg);
-
+                        protected void beforeHookedMethod(MethodHookParam param) {
+                            WindowManager.LayoutParams lp = (WindowManager.LayoutParams) param.thisObject;
+                            if (lp.screenBrightness >= 0.0f) {
+                                param.setObjectExtra(KEY_ORIGINAL_BRIGHTNESS, lp.screenBrightness);
+                                lp.screenBrightness = WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE;
                             }
-
                         }
 
+                        @Override
+                        protected void afterHookedMethod(MethodHookParam param) {
+                            Object original = param.getObjectExtra(KEY_ORIGINAL_BRIGHTNESS);
+                            if (original instanceof Float) {
+                                ((WindowManager.LayoutParams) param.thisObject).screenBrightness = (Float) original;
+                            }
+                        }
                     }
             );
-
-
-            log("WindowManagerGlobal.updateViewLayout hooked");
-
-
         } catch (Throwable t) {
-
-
-            XposedBridge.log(
-                    TAG
-                            + ": updateViewLayout failed "
-                            + t
-            );
-
+            XposedBridge.log(TAG + ": hook writeToParcel failed: " + t);
         }
-
     }
-
-
-
-
-
-    private void resetBrightness(
-            Object obj) {
-
-
-        if (!(obj instanceof WindowManager.LayoutParams)) {
-            return;
-        }
-
-
-        WindowManager.LayoutParams lp =
-                (WindowManager.LayoutParams) obj;
-
-
-
-        if (lp.screenBrightness > 0.0f) {
-
-
-            lp.screenBrightness =
-                    SYSTEM_DEFAULT;
-
-
-        }
-
-    }
-
-
-
-
-    private void log(String msg) {
-
-        XposedBridge.log(
-                TAG + ": " + msg
-        );
-
-    }
-
-
 }
